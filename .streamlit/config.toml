@@ -1,0 +1,21 @@
+[client]
+# Keeps the top-right menu (with the theme switcher) visible, hides developer options
+toolbarMode = "viewer"
+
+[theme]
+primaryColor = "#4F46E5"
+baseRadius = "large"
+font = "sans-serif"
+
+[theme.light]
+base = "light"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F3F4FA"
+textColor = "#1F2433"
+
+[theme.dark]
+base = "dark"
+primaryColor = "#8B93FF"
+backgroundColor = "#0F1220"
+secondaryBackgroundColor = "#1A1F33"
+textColor = "#E8EAF2"
