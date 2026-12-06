@@ -41,9 +41,12 @@ APP_ORIGIN = st.secrets.get("APP_ORIGIN", "http://localhost:8501").rstrip("/")
 def auth_call(path, payload):
     """POST to the Neon Auth REST API. Returns (json, error_message)."""
     try:
+        body = dict(payload)
+        if path == "sign-up/email":
+            body["callbackURL"] = APP_ORIGIN  # only sign-up needs it
         r = requests.post(
             f"{AUTH_URL}/{path}",
-            json={**payload, "callbackURL": APP_ORIGIN},
+            json=body,
             headers={"Origin": APP_ORIGIN},
             timeout=15,
         )
@@ -54,7 +57,10 @@ def auth_call(path, payload):
     except ValueError:
         data = {}
     if not r.ok:
-        return None, (data or {}).get("message") or f"Request failed ({r.status_code})"
+        msg = (data or {}).get("message") or f"Request failed ({r.status_code})"
+        if "callback" in msg.lower() or "origin" in msg.lower():
+            msg += f" (app origin sent: {APP_ORIGIN})"
+        return None, msg
     return data, None
 
 
