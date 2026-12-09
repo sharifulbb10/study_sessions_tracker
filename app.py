@@ -3,7 +3,7 @@ import streamlit as st
 import psycopg
 import requests
 import pandas as pd
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, available_timezones
 
 st.set_page_config(page_title="Study Tracker", page_icon="📚", layout="centered")
@@ -203,7 +203,26 @@ def report(uid, unit, tz):
                GROUP BY 1 ORDER BY 1""",
             (unit, tz, uid),
         ).fetchall()
-    return pd.DataFrame(rows, columns=["period", "hours", "sessions"])
+    df = pd.DataFrame(rows, columns=["period", "hours", "sessions"])
+    df["hours"] = df["hours"].astype(float)
+    return df
+
+
+def subject_report(uid, since):
+    with db() as c:
+        rows = c.execute(
+            """SELECT COALESCE(sub.name, 'No subject') AS subject,
+                      SUM(EXTRACT(EPOCH FROM (s.end_at - s.start_at))) / 3600.0 AS hours,
+                      COUNT(*) AS sessions
+               FROM study_sessions s
+               LEFT JOIN subjects sub ON sub.id = s.subject_id
+               WHERE s.user_id=%s AND s.end_at IS NOT NULL AND s.start_at >= %s
+               GROUP BY 1 ORDER BY hours DESC""",
+            (uid, since),
+        ).fetchall()
+    df = pd.DataFrame(rows, columns=["subject", "hours", "sessions"])
+    df["hours"] = df["hours"].astype(float)
+    return df
 
 
 def get_sessions(uid, limit=20):
@@ -344,40 +363,99 @@ with tab_timer:
 
 
 # ---------- Reports ----------
+def week_label(d):
+    last = d + timedelta(days=6)  # weeks run Monday to Sunday
+    if d.month == last.month:
+        return f"{d:%d}-{last:%d %b}"
+    return f"{d:%d %b}-{last:%d %b}"
+
+
+def range_start(choice, tz):
+    today = datetime.now(ZoneInfo(tz)).replace(hour=0, minute=0, second=0, microsecond=0)
+    if choice == "This week":
+        return today - timedelta(days=today.weekday())
+    if choice == "This month":
+        return today.replace(day=1)
+    if choice == "This quarter":
+        return today.replace(month=3 * ((today.month - 1) // 3) + 1, day=1)
+    if choice == "This year":
+        return today.replace(month=1, day=1)
+    return datetime(1970, 1, 1, tzinfo=timezone.utc)  # All time
+
+
 with tab_reports:
-    period = st.radio(
-        "View by",
-        ["Week", "Month", "Quarter", "Year"],
-        horizontal=True,
-    )
-    unit = period.lower()
-    df = report(uid, unit, tz)
+    view = st.segmented_control(
+        "Show", ["Over time", "By subject"], default="Over time", label_visibility="collapsed"
+    ) or "Over time"
 
-    if df.empty:
-        st.info("No completed sessions yet. Finish a session to see charts.")
-    else:
-        fmt = {
-            "week": lambda d: d.strftime("%d %b"),
-            "month": lambda d: d.strftime("%b %Y"),
-            "quarter": lambda d: f"{d.year} Q{(d.month - 1) // 3 + 1}",
-            "year": lambda d: str(d.year),
-        }[unit]
-        df["label"] = df["period"].apply(fmt)
-        df = df.tail(12)  # last 12 periods
+    if view == "Over time":
+        period = st.radio(
+            "View by", ["Day", "Week", "Month", "Quarter", "Year"], index=1, horizontal=True
+        )
+        unit = period.lower()
+        df = report(uid, unit, tz)
 
-        latest = df.iloc[-1]
-        with st.container(border=True):
-            c1, c2 = st.columns(2)
-            c1.metric(f"This {unit}", f"{latest.hours:.1f} h")
-            c2.metric("Sessions", int(latest.sessions))
-
-        st.bar_chart(df.set_index("label")["hours"], y_label="Hours")
-        with st.expander("Table"):
-            st.dataframe(
-                df[["label", "hours", "sessions"]].round(2).iloc[::-1],
-                hide_index=True,
-                use_container_width=True,
+        if df.empty:
+            st.info("No completed sessions yet. Finish a session to see charts.")
+        else:
+            # include empty periods so gaps show as zero
+            freq = {"day": "D", "week": "7D", "month": "MS", "quarter": "QS", "year": "YS"}[unit]
+            full = pd.date_range(df["period"].min(), df["period"].max(), freq=freq)
+            df = (
+                df.set_index("period")
+                .reindex(full, fill_value=0)
+                .rename_axis("period")
+                .reset_index()
             )
+            fmt = {
+                "day": lambda d: d.strftime("%d %b"),
+                "week": week_label,
+                "month": lambda d: d.strftime("%b %Y"),
+                "quarter": lambda d: f"{d.year} Q{(d.month - 1) // 3 + 1}",
+                "year": lambda d: str(d.year),
+            }[unit]
+            df["label"] = df["period"].apply(fmt)
+            df = df.tail(14 if unit == "day" else 12)
+
+            latest = df.iloc[-1]
+            with st.container(border=True):
+                c1, c2 = st.columns(2)
+                c1.metric(f"Hours ({latest['label']})", f"{latest['hours']:.1f} h")
+                c2.metric("Sessions", int(latest["sessions"]))
+
+            st.bar_chart(df, x="label", y="hours", sort=False, x_label="", y_label="Hours")
+            with st.expander("Table"):
+                st.dataframe(
+                    df[["label", "hours", "sessions"]].round(2).iloc[::-1],
+                    hide_index=True,
+                    use_container_width=True,
+                )
+    else:
+        choice = st.radio(
+            "Range",
+            ["This week", "This month", "This quarter", "This year", "All time"],
+            index=1,
+            horizontal=True,
+        )
+        sdf = subject_report(uid, range_start(choice, tz))
+
+        if sdf.empty:
+            st.info("No completed sessions in this range.")
+        else:
+            total = sdf["hours"].sum()
+            sdf["share_%"] = (sdf["hours"] / total * 100).round(0).astype(int)
+            with st.container(border=True):
+                c1, c2 = st.columns(2)
+                c1.metric("Total", f"{total:.1f} h")
+                c2.metric("Top subject", sdf.iloc[0]["subject"])
+
+            st.bar_chart(sdf, x="subject", y="hours", sort=False, horizontal=True)
+            with st.expander("Table"):
+                st.dataframe(
+                    sdf[["subject", "hours", "sessions", "share_%"]].round(2),
+                    hide_index=True,
+                    use_container_width=True,
+                )
 
 
 # ---------- History: add, edit, delete ----------
