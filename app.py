@@ -1,7 +1,11 @@
+import hashlib
 import html
+import secrets
+import time
 import streamlit as st
 import psycopg
 import requests
+from streamlit_cookies_controller import CookieController
 import pandas as pd
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, available_timezones
@@ -64,8 +68,58 @@ def auth_call(path, payload):
     return data, None
 
 
+def db():
+    return psycopg.connect(st.secrets["DATABASE_URL"])
+
+
+COOKIE_NAME = "study_session"
+SESSION_DAYS = 30
+cookies = CookieController()
+
+
+def _hash(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def create_login_session(email, name):
+    """Store a hashed random token in the DB; the raw token goes in the browser cookie."""
+    token = secrets.token_urlsafe(32)
+    with db() as c:
+        c.execute("DELETE FROM app_sessions WHERE expires_at < now()")
+        c.execute(
+            """INSERT INTO app_sessions (token_hash, email, name, expires_at)
+               VALUES (%s, %s, %s, now() + make_interval(days => %s))""",
+            (_hash(token), email, name, SESSION_DAYS),
+        )
+    return token
+
+
+def restore_login_session():
+    token = st.context.cookies.get(COOKIE_NAME)
+    if not token:
+        return None
+    with db() as c:
+        return c.execute(
+            "SELECT email, name FROM app_sessions WHERE token_hash=%s AND expires_at > now()",
+            (_hash(token),),
+        ).fetchone()
+
+
 def logout():
+    token = st.context.cookies.get(COOKIE_NAME)
+    if token:
+        with db() as c:
+            c.execute("DELETE FROM app_sessions WHERE token_hash=%s", (_hash(token),))
+    cookies.remove(COOKIE_NAME)
     st.session_state.clear()
+    time.sleep(0.6)  # let the browser clear the cookie before rerunning
+    st.rerun()
+
+
+if "auth_user" not in st.session_state:
+    restored = restore_login_session()
+    if restored:
+        st.session_state.auth_user = {"email": restored[0], "name": restored[1]}
 
 
 if "auth_user" not in st.session_state:
@@ -83,7 +137,11 @@ if "auth_user" not in st.session_state:
                     if "verif" in err.lower():
                         st.info("Open the Verify email tab to get a code.")
                 elif data and data.get("user"):
-                    st.session_state.auth_user = data["user"]
+                    u = data["user"]
+                    token = create_login_session(u["email"], u.get("name"))
+                    cookies.set(COOKIE_NAME, token, max_age=SESSION_DAYS * 24 * 3600)
+                    st.session_state.auth_user = u
+                    time.sleep(0.6)  # give the browser time to store the cookie
                     st.rerun()
                 else:
                     st.error("Sign-in failed. Check your email and password.")
@@ -136,10 +194,6 @@ user_name = auth_user.get("name") or user_email
 
 
 # ---------- DB helpers ----------
-def db():
-    return psycopg.connect(st.secrets["DATABASE_URL"])
-
-
 def get_user():
     """Create the user on first login; return (id, timezone)."""
     with db() as c:
@@ -287,7 +341,8 @@ uid, tz = st.session_state.user
 
 with st.sidebar:
     st.write(f"Signed in as **{user_name}**")
-    st.button("Log out", on_click=logout)
+    if st.button("Log out"):
+        logout()
     st.caption("Dark mode: ⋮ menu (top right) → Settings → Theme")
     zones = sorted(available_timezones())
     new_tz = st.selectbox("Timezone", zones, index=zones.index(tz) if tz in zones else 0)
