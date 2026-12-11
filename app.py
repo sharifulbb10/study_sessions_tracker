@@ -121,6 +121,12 @@ if "auth_user" not in st.session_state:
     if restored:
         st.session_state.auth_user = {"email": restored[0], "name": restored[1]}
 
+if st.secrets.get("DEBUG", False):
+    st.sidebar.caption(
+        f"DEBUG cookies seen by server: {list(st.context.cookies.keys())} | "
+        f"{COOKIE_NAME} present: {COOKIE_NAME in st.context.cookies}"
+    )
+
 
 if "auth_user" not in st.session_state:
     st.title("Study Tracker")
