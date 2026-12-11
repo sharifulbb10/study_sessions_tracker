@@ -94,8 +94,13 @@ def create_login_session(email, name):
     return token
 
 
+def current_token():
+    """Read the login token: from the request if the server sees it, else from the browser."""
+    return st.context.cookies.get(COOKIE_NAME) or cookies.get(COOKIE_NAME)
+
+
 def restore_login_session():
-    token = st.context.cookies.get(COOKIE_NAME)
+    token = current_token()
     if not token:
         return None
     with db() as c:
@@ -106,7 +111,7 @@ def restore_login_session():
 
 
 def logout():
-    token = st.context.cookies.get(COOKIE_NAME)
+    token = current_token()
     if token:
         with db() as c:
             c.execute("DELETE FROM app_sessions WHERE token_hash=%s", (_hash(token),))
@@ -123,8 +128,9 @@ if "auth_user" not in st.session_state:
 
 if st.secrets.get("DEBUG", False):
     st.sidebar.caption(
-        f"DEBUG cookies seen by server: {list(st.context.cookies.keys())} | "
-        f"{COOKIE_NAME} present: {COOKIE_NAME in st.context.cookies}"
+        f"DEBUG server cookies: {list(st.context.cookies.keys())} | "
+        f"browser cookies: {list((cookies.getAll() or {}).keys())} | "
+        f"{COOKIE_NAME} found: {bool(current_token())}"
     )
 
 
